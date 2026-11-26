@@ -23,7 +23,7 @@ R=${RESCUE_DIR:-/tmp/rescue}
 LOG=$R/log
 mkdir -p $R
 rm -f $R/stop
-echo $$ > $R/pid
+[ -f $LOG ] && mv $LOG $LOG.old    # a fresh log per run, the previous one stays as log.old
 
 say() { echo "$(cut -d' ' -f1 /proc/uptime) $*" >> $LOG; }
 val() { $I "$@" 2>/dev/null | sed -n 's/.* = //p'; }
@@ -38,6 +38,7 @@ charging_off() { w 2 6b 01 4c; }   # CE=1
 [ -n "$(val 2 6b 03)" ] || { say "ERROR no bq24153 at i2c-2 0x6b"; exit 1; }
 [ -n "$(val 2 55 0c)" ] || { say "ERROR no bq27521 gauge at i2c-2 0x55"; exit 1; }
 [ -n "$(val 1 4a aa)" ] || { say "ERROR no TWL5031 BCC at i2c-1 0x4a"; exit 1; }
+echo $$ > $R/pid    # only after the checks, so a failed start leaves no pid behind
 say "START pid $$ bq24153 vendor $(val 2 6b 03)"
 
 miss=0

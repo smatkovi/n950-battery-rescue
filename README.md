@@ -46,8 +46,9 @@ temperature) and logs to `/tmp/rescue/log` on the phone.
 
 **Safety:** the loop disables charging (bq24153 CE=1) and exits if the
 battery is below 0 °C or above 45 °C, above 4300 mV, or if the gauge stops
-answering three times in a row. The charger's own termination ends the
-charge at 4.20 V. Nothing is written persistently: the chips reset at the
+answering three times in a row. Termination is enabled in the charger
+(TE=1), but a charge all the way to full has not been tested with this loop
+yet. Nothing is written persistently: the chips reset at the
 next power-on, and once the loop stops the BCC cuts charging again within
 20 s.
 
@@ -60,8 +61,8 @@ next power-on, and once the loop stops the BCC cuts charging again within
   up. ubiboot's maintenance mode offers a USB network and a DHCP server. The
   phone's address is `G_IP_ADDRESS` in `MyDocs/boot/ubiboot.conf`
   (`192.168.2.15` here; pass `--host` for yours).
-- A PC USB port, not a wall charger: on a wall charger ubiboot boots the
-  default OS instead of maintenance mode.
+- A PC USB port: the script talks to ubiboot over the USB network, so a
+  wall charger is no use here.
 
 The N9 uses the same charger, gauge and BCC, so it may work there too. That
 is untested.
@@ -85,8 +86,8 @@ is untested.
 
 4. Once it prints `>>> ... enough to boot` (3700 mV by default), you can stop
    (`./rescue.py --stop`), pull the battery and boot normally, then charge on
-   in an OS (MeeGo's charging screen on a wall charger, or Leste). Or let it
-   run on: the charger stops by itself when the battery is full.
+   in an OS (MeeGo's charging screen on a wall charger, or Leste). You can
+   also let it run on; charging to full has not been tested yet (see Safety).
 
 If the phone dies before the loop starts, run it again: `rescue.py` waits
 for the next boot by itself unless `--once` is given.
@@ -120,8 +121,8 @@ flasher 3.12.1 (Harmattan) behaves like this:
   without any battery check.
 
 On the battery above, the update algorithm reported 0 % for 3.5 minutes,
-then lost the device without having charged it. The BCC watchdog explains
-that as well.
+then lost the connection to the device ("Unable to get
+SU_PARAM_BATTERY_LEVEL"). Why it lost the device is not known.
 
 ## Files
 

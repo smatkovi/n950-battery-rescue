@@ -108,6 +108,12 @@ def push_and_start():
     # follow() prints the loop's START or ERROR line from its log
 
 
+def show(reading, mah):
+    if reading:
+        mv, ma, tc, state = reading
+        out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
+
+
 def follow():
     """Print new log lines until the loop ends or the device disappears.
     Returns 'gone', 'ended' or 'target'."""
@@ -115,7 +121,8 @@ def follow():
     announced = False; gone_since = None
     while True:
         try:
-            o = telnet('tail -n %d %s/log; [ -f %s/pid ] && echo PIDFILE' % (int(args.interval / 5) + 4, R, R), 1.0)
+            o = telnet('tail -n %d %s/log; p=$(cat %s/pid 2>/dev/null); [ -n "$p" ] && kill -0 $p 2>/dev/null '
+                       '&& echo LOOP_RUNNING $p' % (int(args.interval / 5) + 4, R, R), 1.0)
             gone_since = None
         except OSError:
             if gone_since is None:
@@ -136,6 +143,7 @@ def follow():
                 continue
             last_up = up
             if m.group(6):
+                show(newest, mah); newest = None   # keep the order of the device log
                 out('device: %s%s' % (m.group(6), m.group(7)))
                 continue
             mv, ma, tc, state = int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
@@ -143,9 +151,9 @@ def follow():
                 mah += (ma + prev[1]) / 2.0 * (up - prev[0]) / 3600.0
             prev = (up, ma)
             newest = (mv, ma, tc, state)
-        if newest:   # every reading counts towards mAh, only the newest is shown
-            mv, ma, tc, state = newest
-            out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
+        show(newest, mah)   # every reading counts towards mAh, only the newest is shown
+        if newest:
+            mv, ma = newest[0], newest[1]
             if not announced and mv >= args.boot_safe and ma > 0:
                 announced = True
                 out('>>> %d mV: enough to boot. Stop here (Ctrl-C, then --stop) and charge on in an OS, '
@@ -154,7 +162,8 @@ def follow():
                 out('reached --stop-at %d mV, stopping the loop' % args.stop_at)
                 stop_loop()
                 return 'target'
-        if 'PIDFILE' not in o:
+        # telnet echoes the command line, so look for the marker with a real pid after it
+        if not re.search(r'^LOOP_RUNNING \d+', o, re.M):
             out('the charge loop on the device has ended')
             return 'ended'
         time.sleep(args.interval)
