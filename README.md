@@ -1,0 +1,139 @@
+# n950-battery-rescue
+
+Charge an almost empty Nokia N950 battery that is too weak to boot an OS,
+from ubiboot's maintenance mode, over a PC's USB port.
+
+## The problem
+
+When the battery of an N950 running [ubiboot](https://wiki.maemo.org/Ubiboot)
+is nearly flat, the phone does not get going again. Booting ubiboot with a
+PC cable plugged in lands in maintenance mode, and maintenance mode does not
+charge:
+
+- ubiboot's kernel (2.6.32) has no driver for the bq24153 charger, and
+  `G_START_BME=0` (the default) keeps Nokia's bme from running.
+- Without bme, nothing kicks the watchdog of the TWL5031's battery charger
+  controller (BCC). After 10-20 s the BCC raises the charger's CD pin: the
+  charger reports "ready", no fault and no current.
+- The charger also starts with LOW_CHG set (a 325 mA cap) and a 100 mA input
+  limit.
+
+Measured on a BV-4D battery: 3.06 V at -335 mA in maintenance mode, and the
+phone browned out after 2 min 40 s. Each attempt to boot drains the battery
+further, so an OS that would charge it is never reached.
+
+## What it does
+
+`rescue.py` runs on the PC and waits for ubiboot's telnet server. As soon as
+it answers, it pushes `bin/i2crw` (a static ARM build of `device/i2crw.c`)
+and `device/charge-loop.sh` over netcat and starts the loop, about 1.5 s
+after telnet comes up, before the battery collapses. It then follows the
+loop's log and prints voltage, current, temperature and the charge put in.
+
+`charge-loop.sh` does what bme and the Leste kernel do, every 5 s:
+
+| Chip | Bus/addr | Write | Meaning |
+|---|---|---|---|
+| TWL5031 BCC | i2c-1 0x4a | reg 0xAA \|= 0x02 | watchdog kick (self-clearing) |
+| bq24153 | i2c-2 0x6b | reg 0 = 0xc0 | reset the 32 s timer, STAT pin on |
+| | | reg 1 = 0x48 | 500 mA input limit, termination on, charging on |
+| | | reg 2 = 0x8e | 4.20 V charge voltage |
+| | | reg 4 = 0x19 | charge and termination current |
+| | | reg 5 = 0x04 | LOW_CHG off |
+
+It reads the bq27521 gauge (i2c-2 0x55: 0x0c voltage, 0x0e current, 0x0a
+temperature) and logs to `/tmp/rescue/log` on the phone.
+
+**Safety:** the loop disables charging (bq24153 CE=1) and exits if the
+battery is below 0 °C or above 45 °C, above 4300 mV, or if the gauge stops
+answering three times in a row. The charger's own termination ends the
+charge at 4.20 V. Nothing is written persistently: the chips reset at the
+next power-on, and once the loop stops the BCC cuts charging again within
+20 s.
+
+## Requirements
+
+- Nokia N950 (RM-680) with ubiboot in the kernel partition and its
+  maintenance mode with telnet (`G_START_TELNET_SERVER=1`). Tested with
+  `2.6.32.54-ubiboot-02-b` (build of 23 March 2018).
+- A PC with Python 3 (standard library only) and the USB network to ubiboot
+  up. ubiboot's maintenance mode offers a USB network and a DHCP server. The
+  phone's address is `G_IP_ADDRESS` in `MyDocs/boot/ubiboot.conf`
+  (`192.168.2.15` here; pass `--host` for yours).
+- A PC USB port, not a wall charger: on a wall charger ubiboot boots the
+  default OS instead of maintenance mode.
+
+The N9 uses the same charger, gauge and BCC, so it may work there too. That
+is untested.
+
+## Usage
+
+```sh
+./rescue.py                 # waits for the phone
+```
+
+1. Start `rescue.py`.
+2. With the PC cable plugged in, put the battery in. NOLO boots ubiboot,
+   which goes to maintenance mode because a PC is attached.
+3. Watch the output:
+
+```
+12:43:50 pushed i2crw and charge-loop.sh: ok after 1.5 s
+12:43:57 device: START pid 3324 bq24153 vendor 51
+12:43:57  3647 mV   +281 mA   26 C  charging     +0.0 mAh since start
+```
+
+4. Once it prints `>>> ... enough to boot` (3700 mV by default), you can stop
+   (`./rescue.py --stop`), pull the battery and boot normally, then charge on
+   in an OS (MeeGo's charging screen on a wall charger, or Leste). Or let it
+   run on: the charger stops by itself when the battery is full.
+
+If the phone dies before the loop starts, run it again: `rescue.py` waits
+for the next boot by itself unless `--once` is given.
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--host ADDR` | ubiboot's address (default 192.168.2.15) |
+| `--interval S` | seconds between readings (default 20) |
+| `--boot-safe MV` | when to announce that the battery can boot (default 3700) |
+| `--stop-at MV` | stop the loop at this voltage |
+| `--replace` | replace a loop that is already running |
+| `--once` | exit when the phone goes away instead of waiting for the next boot |
+| `--stop` | stop the loop on the phone and exit |
+| `--log FILE` | PC-side log (default `rescue-DATE-TIME.log`) |
+
+Stopping the PC side with Ctrl-C leaves the loop charging on the phone.
+
+## Why not the flasher
+
+A common tip for a flat battery is to let Nokia's flasher charge it.
+flasher 3.12.1 (Harmattan) behaves like this:
+
+- **Always on:** it waits for the battery whenever it flashes through the
+  update algorithm (`-a` ape-algo). The `-Owait-charging` option it
+  suggests does not exist (the option is always on).
+- **Fixed threshold:** it polls the level every second, waits at 10 % or
+  below, and starts flashing at 11 %. Stopping it in time is up to you.
+- **No check without ape-algo:** with only `-k`, it flashes through NOLO
+  without any battery check.
+
+On the battery above, the update algorithm reported 0 % for 3.5 minutes,
+then lost the device without having charged it. The BCC watchdog explains
+that as well.
+
+## Files
+
+- `rescue.py`: PC side.
+- `device/charge-loop.sh`: the loop that runs on the phone (BusyBox sh).
+- `device/i2crw.c`: reads or writes one i2c register through i2c-dev:
+  `i2crw BUS ADDR REG [VAL]`, values in hex.
+- `bin/i2crw`: static ARMv7 build of it (musl).
+- `build-i2crw.sh`: rebuilds `bin/i2crw` with `zig cc`.
+
+## Background
+
+The register values come from tracing Nokia's bme on an N9 and from the
+N950 Maemo Leste kernel patches 0037 (BCC watchdog kick) and 0038 (LOW_CHG)
+in [n950-maemo-leste](https://github.com/smatkovi/n950-maemo-leste).

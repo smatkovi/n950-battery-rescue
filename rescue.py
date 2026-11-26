@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""N950 battery rescue: charge an almost empty battery from ubiboot.
+
+Waits for ubiboot's maintenance telnet, pushes a static i2crw and
+device/charge-loop.sh over netcat and starts the loop within ~1.5 s of
+ubiboot coming up, then follows its log and prints voltage, current,
+temperature and the charge put in. See README.md.
+"""
+import argparse, os, re, socket, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+I2CRW = os.path.join(HERE, 'bin', 'i2crw')
+LOOP = os.path.join(HERE, 'device', 'charge-loop.sh')
+R = '/tmp/rescue'
+LINE = re.compile(r'^\s*(\d+\.\d+) (?:(\d+) mV (-?\d+) mA (-?\d+) C (\S+)|(START|STOP|WARN|ERROR)\b(.*))')
+
+args = None
+logf = None
+
+
+def out(msg):
+    line = '%s %s' % (time.strftime('%H:%M:%S'), msg)
+    print(line, flush=True)
+    if logf:
+        logf.write(line + '\n'); logf.flush()
+
+
+def clean(b):
+    res = bytearray(); i = 0
+    while i < len(b):
+        if b[i] == 255 and i + 2 < len(b):   # skip telnet IAC negotiation
+            i += 3; continue
+        res.append(b[i]); i += 1
+    return res.decode('latin-1')
+
+
+def telnet(cmd, wait=1.5, first=0.3):
+    """Run one command line in ubiboot's telnet root shell, return its output."""
+    s = socket.create_connection((args.host, 23), timeout=3)
+    try:
+        def drain(t):
+            end = time.time() + t; buf = b''
+            s.settimeout(0.2)
+            while time.time() < end:
+                try:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+                except socket.timeout:
+                    pass
+            return buf
+        drain(first)
+        s.sendall(cmd.encode() + b'\r\n')     # ubiboot's telnetd wants CRLF
+        return clean(drain(wait))
+    finally:
+        s.close()
+
+
+def send(port, path, tries=50):
+    data = open(path, 'rb').read()
+    for _ in range(tries):
+        try:
+            s = socket.create_connection((args.host, port), timeout=2)
+            s.sendall(data); s.shutdown(socket.SHUT_WR); time.sleep(0.3); s.close()
+            return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
+def reachable():
+    try:
+        socket.create_connection((args.host, 23), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+def loop_pid():
+    o = telnet('p=$(cat %s/pid 2>/dev/null); [ -n "$p" ] && kill -0 $p 2>/dev/null && echo LOOP_RUNNING $p' % R, 1.0)
+    m = re.search(r'^LOOP_RUNNING (\d+)', o, re.M)
+    return m.group(1) if m else None
+
+
+def stop_loop(wait=10):
+    telnet('touch %s/stop' % R, 0.5)
+    end = time.time() + wait
+    while time.time() < end:
+        if not loop_pid():
+            return True
+        time.sleep(1)
+    return False
+
+
+def push_and_start():
+    t0 = time.time()
+    telnet('mkdir -p %s; rm -f %s/stop; setsid sh -c "nc -l -p 5555 > %s/i2crw; chmod 755 %s/i2crw; '
+           'nc -l -p 5556 > %s/charge-loop.sh; chmod 755 %s/charge-loop.sh; '
+           'exec %s/charge-loop.sh %s" </dev/null >/dev/null 2>&1 &' % ((R,) * 8), wait=0.3)
+    ok = send(5555, I2CRW) and send(5556, LOOP)
+    out('pushed i2crw and charge-loop.sh: %s after %.1f s' % ('ok' if ok else 'FAILED', time.time() - t0))
+    time.sleep(2)
+    if not loop_pid():
+        out('loop did not start by itself, starting it directly')
+        telnet('chmod 755 %s/i2crw %s/charge-loop.sh; setsid %s/charge-loop.sh %s </dev/null >/dev/null 2>&1 &' % ((R,) * 4), 0.5)
+        time.sleep(2)
+    # follow() prints the loop's START or ERROR line from its log
+
+
+def follow():
+    """Print new log lines until the loop ends or the device disappears.
+    Returns 'gone', 'ended' or 'target'."""
+    last_up = None; mah = 0.0; prev = None
+    announced = False; gone_since = None
+    while True:
+        try:
+            o = telnet('tail -n 6 %s/log; [ -f %s/pid ] && echo PIDFILE' % (R, R), 1.0)
+            gone_since = None
+        except OSError:
+            if gone_since is None:
+                gone_since = time.time()
+                out('device not reachable')
+            if time.time() - gone_since > 60:
+                out('device gone (it powered off or rebooted)')
+                return 'gone'
+            time.sleep(5)
+            continue
+        for l in o.splitlines():
+            m = LINE.match(l)
+            if not m:
+                continue
+            up = float(m.group(1))
+            if last_up is not None and up <= last_up:
+                continue
+            last_up = up
+            if m.group(6):
+                out('device: %s%s' % (m.group(6), m.group(7)))
+                continue
+            mv, ma, tc, state = int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
+            if prev is not None and 0 < up - prev[0] < 120:
+                mah += (ma + prev[1]) / 2.0 * (up - prev[0]) / 3600.0
+            prev = (up, ma)
+            out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
+            if not announced and mv >= args.boot_safe and ma > 0:
+                announced = True
+                out('>>> %d mV: enough to boot. Stop here (Ctrl-C, then --stop) and charge on in an OS, '
+                    'or let it run on.' % mv)
+            if args.stop_at and mv >= args.stop_at:
+                out('reached --stop-at %d mV, stopping the loop' % args.stop_at)
+                stop_loop()
+                return 'target'
+        if 'PIDFILE' not in o:
+            out('the charge loop on the device has ended')
+            return 'ended'
+        time.sleep(args.interval)
+
+
+def main():
+    global args, logf
+    ap = argparse.ArgumentParser(description='Charge an almost empty N950 battery from ubiboot maintenance mode.')
+    ap.add_argument('--host', default='192.168.2.15', help="ubiboot's address (default 192.168.2.15; stock ubiboot.conf uses 192.168.0.15)")
+    ap.add_argument('--interval', type=float, default=20, help='seconds between readings (default 20)')
+    ap.add_argument('--boot-safe', type=int, default=3700, help='mV at which to say the battery can boot (default 3700)')
+    ap.add_argument('--stop-at', type=int, help='stop the loop at this many mV')
+    ap.add_argument('--replace', action='store_true', help='replace a charge loop that is already running')
+    ap.add_argument('--once', action='store_true', help='exit when the device goes away instead of waiting for the next boot')
+    ap.add_argument('--stop', action='store_true', help='stop a running charge loop on the device and exit')
+    ap.add_argument('--log', default='rescue-%s.log' % time.strftime('%Y%m%d-%H%M%S'), help='log file on the PC')
+    args = ap.parse_args()
+
+    for f in (I2CRW, LOOP):
+        if not os.path.exists(f):
+            sys.exit('missing %s' % f)
+
+    if args.stop:
+        if not reachable():
+            sys.exit('%s not reachable' % args.host)
+        print('stopped' if stop_loop() else 'no running loop, or it did not stop in time')
+        return
+
+    logf = open(args.log, 'a')
+    out('waiting for ubiboot telnet at %s:23 (insert the battery with the PC cable plugged in)' % args.host)
+    try:
+        while True:
+            while not reachable():
+                time.sleep(0.3)
+            out('ubiboot is up')
+            try:
+                pid = loop_pid()
+                if pid and not args.replace:
+                    out('a charge loop is already running (pid %s), following it' % pid)
+                else:
+                    if pid:
+                        out('replacing running loop (pid %s)' % pid)
+                        stop_loop()
+                    push_and_start()
+            except OSError as e:
+                out('setup failed: %r' % e)
+            res = follow()
+            if res != 'gone' or args.once:
+                break
+            out('waiting for the next boot')
+    except KeyboardInterrupt:
+        out('PC side stopped. The loop keeps charging on the device; stop it with: %s --stop' % sys.argv[0])
+
+
+if __name__ == '__main__':
+    main()
