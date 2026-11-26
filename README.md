@@ -90,7 +90,9 @@ is untested.
    also let it run on; charging to full has not been tested yet (see Safety).
 
 If the phone dies before the loop starts, run it again: `rescue.py` waits
-for the next boot by itself unless `--once` is given.
+for the next boot by itself unless `--once` is given. It only pushes the loop
+when `uname -r` on the phone says ubiboot, so it leaves a booted OS alone
+(there the loop would fight bme or the kernel's charger driver).
 
 Options:
 

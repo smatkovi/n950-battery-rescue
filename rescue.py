@@ -198,8 +198,16 @@ def main():
         while True:
             while not reachable():
                 time.sleep(0.3)
-            out('ubiboot is up')
             try:
+                rel = re.search(r'^(\S*\d\S*)\s*$', telnet('uname -r', 1.0), re.M)
+                rel = rel.group(1) if rel else '?'
+                if 'ubiboot' not in rel:
+                    # never push the loop into a running OS: it would fight bme or the kernel driver
+                    out('%s answers, but runs kernel %s, not ubiboot: leaving it alone' % (args.host, rel))
+                    while reachable():
+                        time.sleep(5)
+                    continue
+                out('ubiboot is up (kernel %s)' % rel)
                 pid = loop_pid()
                 if pid and not args.replace:
                     out('a charge loop is already running (pid %s), following it' % pid)
