@@ -115,7 +115,7 @@ def follow():
     announced = False; gone_since = None
     while True:
         try:
-            o = telnet('tail -n 6 %s/log; [ -f %s/pid ] && echo PIDFILE' % (R, R), 1.0)
+            o = telnet('tail -n %d %s/log; [ -f %s/pid ] && echo PIDFILE' % (int(args.interval / 5) + 4, R, R), 1.0)
             gone_since = None
         except OSError:
             if gone_since is None:
@@ -126,6 +126,7 @@ def follow():
                 return 'gone'
             time.sleep(5)
             continue
+        newest = None
         for l in o.splitlines():
             m = LINE.match(l)
             if not m:
@@ -141,6 +142,9 @@ def follow():
             if prev is not None and 0 < up - prev[0] < 120:
                 mah += (ma + prev[1]) / 2.0 * (up - prev[0]) / 3600.0
             prev = (up, ma)
+            newest = (mv, ma, tc, state)
+        if newest:   # every reading counts towards mAh, only the newest is shown
+            mv, ma, tc, state = newest
             out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
             if not announced and mv >= args.boot_safe and ma > 0:
                 announced = True
