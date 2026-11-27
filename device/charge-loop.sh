@@ -7,14 +7,18 @@
 # on the battery and an almost empty one dies before any OS can charge it.
 # This loop does what Nokia's bme and the Leste kernel do, every 5 s:
 #   - kick the BCC watchdog (TWL5031 0x4a reg 0xAA bit 1, self-clearing)
-#   - reset the bq24153 32 s timer and set: 500 mA input limit, 4.20 V,
-#     charge current 0x19 (as Leste), termination on, LOW_CHG off
+#   - reset the bq24153 32 s timer and set: input limit, 4.20 V, charge
+#     current, termination on, LOW_CHG off
 #   - log voltage, current and temperature from the bq27521 gauge
 # Safety: it disables charging (CE=1) and exits if the battery is below
 # 0 C or above 45 C, above 4300 mV, or if the gauge stops answering.
 # Nothing is written persistently; the chips reset on the next power-on.
 #
-# usage: charge-loop.sh [DIR]   (DIR holds i2crw; default: this script's dir)
+# usage: charge-loop.sh [DIR [INPUT]]
+#   DIR    holds i2crw (default: this script's dir)
+#   INPUT  mA drawn from USB: 500 (default; charge current 650 mA, as Leste)
+#          or 800 (charge current 950 mA, the most NOLO's safety limit allows).
+#          Currents assume the 68 mOhm sense resistor of the Leste device tree.
 # stop:  touch /tmp/rescue/stop
 
 D=${1:-$(dirname "$0")}
@@ -34,21 +38,27 @@ word() { # little-endian 16-bit gauge register pair
 }
 charging_off() { w 2 6b 01 4c; }   # CE=1
 
+case ${2:-500} in
+  500) R1=48; R4=19 ;;   # IINLIM 500 mA, TE=1, CE=0 / VI_CHRG 650 mA, VI_TERM 100 mA
+  800) R1=88; R4=49 ;;   # IINLIM 800 mA, TE=1, CE=0 / VI_CHRG 950 mA, VI_TERM 100 mA
+  *) say "ERROR input must be 500 or 800 mA, not $2"; exit 1 ;;
+esac
+
 [ -x "$I" ] || { say "ERROR no i2crw at $I"; exit 1; }
 [ -n "$(val 2 6b 03)" ] || { say "ERROR no bq24153 at i2c-2 0x6b"; exit 1; }
 [ -n "$(val 2 55 0c)" ] || { say "ERROR no bq27521 gauge at i2c-2 0x55"; exit 1; }
 [ -n "$(val 1 4a aa)" ] || { say "ERROR no TWL5031 BCC at i2c-1 0x4a"; exit 1; }
 echo $$ > $R/pid    # only after the checks, so a failed start leaves no pid behind
-say "START pid $$ bq24153 vendor $(val 2 6b 03)"
+say "START pid $$ bq24153 vendor $(val 2 6b 03), input ${2:-500} mA"
 
 miss=0
 while [ ! -e $R/stop ]; do
   a=$(val 1 4a aa)
   [ -n "$a" ] && w 1 4a aa $(printf %02x $((0x$a | 2)))
   w 2 6b 00 c0     # TMR_RST, EN_STAT
-  w 2 6b 01 48     # IINLIM 500 mA, TE=1, CE=0
+  w 2 6b 01 $R1    # input limit, TE=1, CE=0
   w 2 6b 02 8e     # VOREG 4.20 V
-  w 2 6b 04 19     # charge / termination current
+  w 2 6b 04 $R4    # charge / termination current
   w 2 6b 05 04     # LOW_CHG off
 
   mv=$(word 0c 0d); ma=$(word 0e 0f); dk=$(word 0a 0b)
@@ -65,6 +75,8 @@ while [ ! -e $R/stop ]; do
   case $(( (0x${st:-00} >> 4) & 3 )) in
     0) state=ready ;; 1) state=charging ;; 2) state=done ;; *) state=fault$((0x${st:-00} & 7)) ;;
   esac
+  # DPM_STATUS: VBUS sagged to 4.52 V (VSREG), the charger is drawing less than the limit
+  [ $(( 0x${r5:-00} & 0x10 )) -ne 0 ] && state=$state/dpm
   say "${mv} mV ${ma} mA ${tc} C $state st=$st r5=$r5"
 
   if [ $tc -lt 0 ] || [ $tc -gt 45 ]; then charging_off; say "STOP battery at $tc C, charging disabled"; break; fi

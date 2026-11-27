@@ -36,10 +36,14 @@ loop's log and prints voltage, current, temperature and the charge put in.
 |---|---|---|---|
 | TWL5031 BCC | i2c-1 0x4a | reg 0xAA \|= 0x02 | watchdog kick (self-clearing) |
 | bq24153 | i2c-2 0x6b | reg 0 = 0xc0 | reset the 32 s timer, STAT pin on |
-| | | reg 1 = 0x48 | 500 mA input limit, termination on, charging on |
+| | | reg 1 = 0x48 | 500 mA input limit, termination on, charging on (0x88 with `--input 800`: 800 mA) |
 | | | reg 2 = 0x8e | 4.20 V charge voltage |
-| | | reg 4 = 0x19 | charge and termination current |
+| | | reg 4 = 0x19 | 650 mA charge current, 100 mA termination (0x49 with `--input 800`: 950 mA) |
 | | | reg 5 = 0x04 | LOW_CHG off |
+
+The currents assume the 68 mΩ sense resistor of the Leste device tree. 950 mA
+is the most the charger's safety register allows: NOLO locks it at power-on
+(0x40), and Nokia's bme also charges with at most 950 mA.
 
 It reads the bq27521 gauge (i2c-2 0x55: 0x0c voltage, 0x0e current, 0x0a
 temperature) and logs to `/tmp/rescue/log` on the phone.
@@ -102,12 +106,32 @@ Options:
 | `--interval S` | seconds between readings (default 20) |
 | `--boot-safe MV` | when to announce that the battery can boot (default 3700) |
 | `--stop-at MV` | stop the loop at this voltage |
+| `--input MA` | current drawn from the port: 500 (default) or 800 |
 | `--replace` | replace a loop that is already running |
 | `--once` | exit when the phone goes away instead of waiting for the next boot |
 | `--stop` | stop the loop on the phone and exit |
 | `--log FILE` | PC-side log (default `rescue-DATE-TIME.log`) |
 
 Stopping the PC side with Ctrl-C leaves the loop charging on the phone.
+Only one `rescue.py` runs per phone address; a second one exits, because
+two would race for the netcat ports and the files on the phone.
+
+### Faster: `--input 800`
+
+By default the charger draws 500 mA from the port, the USB 2 limit. ubiboot
+itself uses about 330 mA, so about +290 mA reach the battery. With
+`--input 800` it draws up to 800 mA and charges with up to 950 mA, which
+should roughly double that (not measured yet).
+
+800 mA is above the USB 2 spec, but most PC ports supply it, USB-A ones
+included; a USB-C port (1.5 or 3 A, with a USB-C to micro-USB cable) has
+headroom by spec. If the port or a thin cable cannot hold the voltage, the
+charger draws less by itself (DPM at 4.52 V); `rescue.py` says so once and
+marks those readings `charging/dpm`. If the port's over-current protection
+cuts it off instead, the phone drops off USB and runs on its battery; the PC
+kernel log then shows "over-current". Use 500 mA on such a port.
+
+To switch a running loop: Ctrl-C, then `./rescue.py --input 800 --replace`.
 
 ## Why not the flasher
 

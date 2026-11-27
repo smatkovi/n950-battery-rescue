@@ -6,7 +6,7 @@ device/charge-loop.sh over netcat and starts the loop within ~1.5 s of
 ubiboot coming up, then follows its log and prints voltage, current,
 temperature and the charge put in. See README.md.
 """
-import argparse, os, re, socket, sys, time
+import argparse, fcntl, os, re, socket, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 I2CRW = os.path.join(HERE, 'bin', 'i2crw')
@@ -93,24 +93,37 @@ def stop_loop(wait=10):
     return False
 
 
+def push_cmd():
+    # Receive into .new files and go on only if both transfers worked: BusyBox nc exits 1 when
+    # its port is busy, but "> file" has truncated the file by then, which would empty the
+    # files of a loop that is already being started.
+    return ('mkdir -p {R}; rm -f {R}/stop {R}/*.new; setsid sh -c "nc -l -p 5555 > {R}/i2crw.new && '
+            'nc -l -p 5556 > {R}/charge-loop.sh.new && chmod 755 {R}/i2crw.new {R}/charge-loop.sh.new && '
+            'mv -f {R}/i2crw.new {R}/i2crw && mv -f {R}/charge-loop.sh.new {R}/charge-loop.sh && '
+            'exec {R}/charge-loop.sh {R} {I}" </dev/null >/dev/null 2>&1 &').format(R=R, I=args.input)
+
+
 def push_and_start():
     t0 = time.time()
-    telnet('mkdir -p %s; rm -f %s/stop; setsid sh -c "nc -l -p 5555 > %s/i2crw; chmod 755 %s/i2crw; '
-           'nc -l -p 5556 > %s/charge-loop.sh; chmod 755 %s/charge-loop.sh; '
-           'exec %s/charge-loop.sh %s" </dev/null >/dev/null 2>&1 &' % ((R,) * 8), wait=0.3)
+    telnet(push_cmd(), wait=0.3)
     ok = send(5555, I2CRW) and send(5556, LOOP)
     out('pushed i2crw and charge-loop.sh: %s after %.1f s' % ('ok' if ok else 'FAILED', time.time() - t0))
     time.sleep(2)
-    if not loop_pid():
-        out('loop did not start by itself, starting it directly')
-        telnet('chmod 755 %s/i2crw %s/charge-loop.sh; setsid %s/charge-loop.sh %s </dev/null >/dev/null 2>&1 &' % ((R,) * 4), 0.5)
-        time.sleep(2)
-    # follow() prints the loop's START or ERROR line from its log
+    if loop_pid():
+        return   # follow() prints the loop's START or ERROR line from its log
+    if not ok:
+        out('the push failed and no charge loop is running')
+        return
+    out('loop did not start by itself, starting it directly')
+    telnet('cd {R} && for f in i2crw charge-loop.sh; do [ -s $f.new ] && mv -f $f.new $f; done; '
+           'chmod 755 i2crw charge-loop.sh; setsid {R}/charge-loop.sh {R} {I} </dev/null >/dev/null 2>&1 &'.format(R=R, I=args.input), 0.5)
+    time.sleep(2)
 
 
 def show(reading, mah):
     if reading:
         mv, ma, tc, state = reading
+        mah = round(mah, 1) + 0.0   # no "-0.0"
         out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
 
 
@@ -118,7 +131,7 @@ def follow():
     """Print new log lines until the loop ends or the device disappears.
     Returns 'gone', 'ended' or 'target'."""
     last_up = None; mah = 0.0; prev = None
-    announced = False; gone_since = None
+    announced = False; gone_since = None; dpm_seen = False
     while True:
         try:
             o = telnet('tail -n %d %s/log; p=$(cat %s/pid 2>/dev/null); [ -n "$p" ] && kill -0 $p 2>/dev/null '
@@ -151,6 +164,11 @@ def follow():
                 mah += (ma + prev[1]) / 2.0 * (up - prev[0]) / 3600.0
             prev = (up, ma)
             newest = (mv, ma, tc, state)
+            if state.endswith('/dpm') and not dpm_seen:
+                dpm_seen = True
+                show(newest, mah); newest = None
+                out('the USB voltage sagged to 4.52 V, so the charger draws less than the limit '
+                    '(weak port or thin cable). It keeps charging; "/dpm" marks these readings.')
         show(newest, mah)   # every reading counts towards mAh, only the newest is shown
         if newest:
             mv, ma = newest[0], newest[1]
@@ -176,6 +194,9 @@ def main():
     ap.add_argument('--interval', type=float, default=20, help='seconds between readings (default 20)')
     ap.add_argument('--boot-safe', type=int, default=3700, help='mV at which to say the battery can boot (default 3700)')
     ap.add_argument('--stop-at', type=int, help='stop the loop at this many mV')
+    ap.add_argument('--input', type=int, choices=(500, 800), default=500,
+                    help='mA to draw from the USB port: 500 (USB 2 spec, default) or 800 '
+                         '(about twice the charge rate, above the USB 2 spec; see README)')
     ap.add_argument('--replace', action='store_true', help='replace a charge loop that is already running')
     ap.add_argument('--once', action='store_true', help='exit when the device goes away instead of waiting for the next boot')
     ap.add_argument('--stop', action='store_true', help='stop a running charge loop on the device and exit')
@@ -191,6 +212,16 @@ def main():
             sys.exit('%s not reachable' % args.host)
         print('stopped' if stop_loop() else 'no running loop, or it did not stop in time')
         return
+
+    # one watcher per phone: two would race for the netcat ports and the files on the phone
+    lock = open(os.path.join(tempfile.gettempdir(), 'n950-battery-rescue-%s.lock' % args.host), 'a+')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        sys.exit('another rescue.py (pid %s) is already watching %s. Stop it first (Ctrl-C); '
+                 'the loop on the phone keeps running.' % (lock.read().strip() or '?', args.host))
+    lock.seek(0); lock.truncate(); lock.write('%d\n' % os.getpid()); lock.flush()
 
     logf = open(args.log, 'a')
     out('waiting for ubiboot telnet at %s:23 (insert the battery with the PC cable plugged in)' % args.host)
@@ -210,7 +241,8 @@ def main():
                 out('ubiboot is up (kernel %s)' % rel)
                 pid = loop_pid()
                 if pid and not args.replace:
-                    out('a charge loop is already running (pid %s), following it' % pid)
+                    out('a charge loop is already running (pid %s), following it '
+                        '(--replace restarts it with the options given here)' % pid)
                 else:
                     if pid:
                         out('replacing running loop (pid %s)' % pid)
