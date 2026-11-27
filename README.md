@@ -149,8 +149,9 @@ power-on, once per boot:
   ubiboot starts an OS, whose own charging takes over.
 - **Wall charger, almost empty battery:** it shows a charging screen with
   voltage, current, temperature, the charge put in and the time, and holds
-  the boot until the battery reaches about 3600 mV at rest (voltage minus
-  current × 250 mΩ). Then ubiboot goes on; after a charger power-up that is
+  the boot until the battery reaches about 3700 mV at rest (voltage minus
+  current × 400 mΩ; measured on a BV-4D: 3540 mV at rest, 3763 mV at
+  +620 mA). Then ubiboot goes on; after a charger power-up that is
   the default OS. Unplugging the charger ends the wait at once. It also
   goes on if no current flows into the battery for a minute, or after 4
   hours.
@@ -161,7 +162,7 @@ A wall charger draws 800 mA, a PC port 500 mA. The three settings are at
 the top of the block in `ubiboot.conf`:
 
 ```sh
-N950_CHARGE_UNTIL=3600      # resting mV to wait for on a wall charger, 0 = never wait
+N950_CHARGE_UNTIL=3700      # resting mV to wait for on a wall charger, 0 = never wait
 N950_CHARGE_INPUT_PC=500    # mA from a PC port: 500 or 800
 N950_CHARGE_INPUT_WALL=800  # mA from a wall charger: 500 or 800
 ```

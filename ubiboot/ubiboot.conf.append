@@ -3,7 +3,7 @@
 # with a charging screen while the battery is almost empty. Needs
 # boot/n950-battery-rescue/ next to this file. Runs only while init reads
 # this file ($mpart set), not when the menu scripts source it again.
-N950_CHARGE_UNTIL=3600      # resting mV to wait for on a wall charger, 0 = never wait
+N950_CHARGE_UNTIL=3700      # resting mV to wait for on a wall charger, 0 = never wait
 N950_CHARGE_INPUT_PC=500    # mA from a PC port: 500 or 800
 N950_CHARGE_INPUT_WALL=800  # mA from a wall charger: 500 or 800
 if [ -z "$N950_CHARGE_RAN" ] && [ -n "$mpart" ] && [ -r "/mnt/$mpart/boot/n950-battery-rescue/ubiboot-charge.sh" ]; then

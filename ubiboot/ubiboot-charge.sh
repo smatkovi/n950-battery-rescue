@@ -19,18 +19,19 @@
 #
 # usage: ubiboot-charge.sh SRC [UNTIL [INPUT_PC [INPUT_WALL]]]
 #   SRC         directory holding i2crw and charge-loop.sh
-#   UNTIL       resting mV to wait for on a wall charger (default 3600, 0: never)
+#   UNTIL       resting mV to wait for on a wall charger (default 3700, 0: never)
 #   INPUT_PC    mA drawn from a PC port: 500 (default) or 800
 #   INPUT_WALL  mA drawn from a wall charger: 500 or 800 (default)
 
-SRC=$1; UNTIL=${2:-3600}; IN_PC=${3:-500}; IN_WALL=${4:-800}
+SRC=$1; UNTIL=${2:-3700}; IN_PC=${3:-500}; IN_WALL=${4:-800}
 R=${RESCUE_DIR:-/tmp/rescue}
 PS=${N950_PS:-/sys/class/power_supply/usb}
 BL=${N950_BL:-/sys/class/backlight}
 WD=${N950_WD:-/dev/watchdog /dev/twl4030_wdt}
 MODS=${N950_MODULES:-/proc/modules}
 MAXMIN=240    # never hold the boot longer than this
-RMOHM=250     # battery and contact resistance for the resting voltage estimate
+RMOHM=400     # battery, contact and cable resistance for the resting voltage estimate
+              # (measured on a BV-4D: 3540 mV at rest, 3763 mV at +620 mA = 360 mOhm)
 DIM=40        # backlight while waiting, after the first minute
 
 log() { logger "n950-battery-rescue: $*"; }
