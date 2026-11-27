@@ -151,8 +151,9 @@ power-on, once per boot:
   voltage, current, temperature, the charge put in and the time, and holds
   the boot until the battery reaches about 3600 mV at rest (voltage minus
   current × 250 mΩ). Then ubiboot goes on; after a charger power-up that is
-  the default OS. Unplugging the charger ends the wait at once; it never
-  waits longer than 4 hours.
+  the default OS. Unplugging the charger ends the wait at once. It also
+  goes on if no current flows into the battery for a minute, or after 4
+  hours.
 - **Maintenance mode:** a status line at the bottom of the screen shows the
   charge. `rescue.py` on a PC follows the same loop.
 
@@ -176,8 +177,9 @@ ubiboot/install.sh --remove /home/user/MyDocs
 ubiboot stops booting if `ubiboot.conf` has a syntax error, so `install.sh`
 checks the result with `sh -n` before it replaces the file, and the block
 itself only calls a separate script: a failure there cannot stop the boot.
-While it holds the boot it kicks the watchdogs the way ubiboot's own
-kicker does.
+While it holds the boot it kicks the watchdogs every 5 s (open, write,
+close), since NOLO may have started the TWL5031 one and the kernel re-arms
+it with 30 s.
 
 ## Why not the flasher
 

@@ -52,8 +52,12 @@ reading() {
 
 txt() { fb_text2screen -B000 "$@" >/dev/null 2>&1; }
 clr() { fb_text2screen -c -B000 "$@" >/dev/null 2>&1; }
-kick() {  # the watchdogs, as ubiboot's own kicker does, while we hold the boot
-  for w in $WD; do echo X > $w 2>/dev/null; done
+kick() {
+  # The watchdogs, every 5 s while we hold the boot. The kernel re-arms the
+  # TWL5031 one with 30 s if NOLO started it, and nothing else kicks it this
+  # early. Open, write, close: init opens these devices itself later, and a
+  # device still held open here would make that fail and init exit.
+  for w in $WD; do [ -c $w ] && echo X > $w 2>/dev/null; done
 }
 
 plugged || exit 0
@@ -100,15 +104,17 @@ txt -s 4 -y 40 -H center -t "Charging the battery"
 txt -s 2 -y 340 -H center -t "Boots on at about $UNTIL mV at rest."
 txt -s 2 -y 370 -H center -t "Unplug the charger to boot right away."
 txt -s 2 -y 430 -H center -t "$type, $input mA"
-why="enough charge"
+why="enough charge"; nocur=0
 while :; do
   kick
   if reading; then
     clr -x 0 -y 120 -w 854 -h 190
     txt -s 5 -y 130 -H center -t "$mv mV   $ma mA"
-    txt -s 4 -y 210 -H center -t "+$mah mAh   $((secs / 60)) min   $tc C"
+    txt -s 3 -y 215 -H center -t "+$mah mAh   $((secs / 60)) min   $tc C"
     txt -s 2 -y 270 -H center -t "about $est mV at rest"
     [ "$est" -ge "$UNTIL" ] && break
+    if [ "$ma" -le 0 ]; then nocur=$((nocur + 1)); else nocur=0; fi
+    [ $nocur -ge 12 ] && { why="no charge current ($state)"; break; }
     [ "$state" = done ] && { why="charger reports done"; break; }
     [ "$secs" -ge $((MAXMIN * 60)) ] && { why="waited $MAXMIN min"; break; }
     [ "$secs" -ge 60 ] && for b in $bl; do echo $DIM > ${b%:*}/brightness 2>/dev/null; done
@@ -122,7 +128,7 @@ for b in $bl; do echo ${b#*:} > ${b%:*}/brightness 2>/dev/null; done
 reading
 log "boot goes on ($why) after $((secs / 60)) min: $mv mV $ma mA, +$mah mAh"
 clr -x 0 -y 330 -w 854 -h 150
-txt -s 3 -y 360 -H center -t "Booting on: $why"
+txt -s 2 -y 360 -H center -t "Booting on: $why"
 sleep 3
 status_line
 exit 0
