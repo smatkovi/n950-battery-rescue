@@ -135,6 +135,50 @@ kernel log then shows "over-current". Use 500 mA on such a port.
 
 To switch a running loop: Ctrl-C, then `./rescue.py --input 800 --replace`.
 
+## Charging in ubiboot itself, no PC
+
+`ubiboot/` makes ubiboot charge by itself whenever a cable is in, from a wall
+charger too. Nothing is flashed: ubiboot reads `boot/ubiboot.conf` on the
+FAT partition (MyDocs) as a shell script, and a block appended there starts
+`ubiboot-charge.sh` from `boot/n950-battery-rescue/` about 4 s after
+power-on, once per boot:
+
+- **No cable:** it returns at once, ubiboot boots as before.
+- **Any cable:** it starts the charge loop in the background. The loop
+  charges while ubiboot runs (maintenance mode, boot menu) and ends when
+  ubiboot starts an OS, whose own charging takes over.
+- **Wall charger, almost empty battery:** it shows a charging screen with
+  voltage, current, temperature, the charge put in and the time, and holds
+  the boot until the battery reaches about 3600 mV at rest (voltage minus
+  current × 250 mΩ). Then ubiboot goes on; after a charger power-up that is
+  the default OS. Unplugging the charger ends the wait at once; it never
+  waits longer than 4 hours.
+- **Maintenance mode:** a status line at the bottom of the screen shows the
+  charge. `rescue.py` on a PC follows the same loop.
+
+A wall charger draws 800 mA, a PC port 500 mA. The three settings are at
+the top of the block in `ubiboot.conf`:
+
+```sh
+N950_CHARGE_UNTIL=3600      # resting mV to wait for on a wall charger, 0 = never wait
+N950_CHARGE_INPUT_PC=500    # mA from a PC port: 500 or 800
+N950_CHARGE_INPUT_WALL=800  # mA from a wall charger: 500 or 800
+```
+
+Install it on the phone under MeeGo (or on a PC with the partition mounted
+from maintenance mode):
+
+```sh
+ubiboot/install.sh /home/user/MyDocs           # backs up ubiboot.conf first
+ubiboot/install.sh --remove /home/user/MyDocs
+```
+
+ubiboot stops booting if `ubiboot.conf` has a syntax error, so `install.sh`
+checks the result with `sh -n` before it replaces the file, and the block
+itself only calls a separate script: a failure there cannot stop the boot.
+While it holds the boot it kicks the watchdogs the way ubiboot's own
+kicker does.
+
 ## Why not the flasher
 
 A common tip for a flat battery is to let Nokia's flasher charge it.
@@ -160,6 +204,8 @@ SU_PARAM_BATTERY_LEVEL"). Why it lost the device is not known.
   `i2crw BUS ADDR REG [VAL]`, values in hex.
 - `bin/i2crw`: static ARMv7 build of it (musl).
 - `build-i2crw.sh`: rebuilds `bin/i2crw` with `zig cc`.
+- `ubiboot/ubiboot-charge.sh`, `ubiboot/ubiboot.conf.append`,
+  `ubiboot/install.sh`: charging in ubiboot itself (see above).
 
 ## Background
 
