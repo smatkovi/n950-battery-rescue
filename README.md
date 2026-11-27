@@ -43,7 +43,8 @@ loop's log and prints voltage, current, temperature and the charge put in.
 
 The currents assume the 68 mΩ sense resistor of the Leste device tree. 950 mA
 is the most the charger's safety register allows: NOLO locks it at power-on
-(0x40), and Nokia's bme also charges with at most 950 mA.
+(0x40). Nokia's bme on an N9 (same charger) ramps up to the same 950 mA
+(traced).
 
 It reads the bq27521 gauge (i2c-2 0x55: 0x0c voltage, 0x0e current, 0x0a
 temperature) and logs to `/tmp/rescue/log` on the phone.
@@ -84,8 +85,8 @@ is untested.
 
 ```
 12:43:50 pushed i2crw and charge-loop.sh: ok after 1.5 s
-12:43:57 device: START pid 3324 bq24153 vendor 51
-12:43:57  3647 mV   +281 mA   26 C  charging     +0.0 mAh since start
+12:43:57 device: START pid 3324 bq24153 vendor 51, input 500 mA
+12:43:57  3647 mV   +281 mA   26 C  charging         +0.0 mAh since start
 ```
 
 4. Once it prints `>>> ... enough to boot` (3700 mV by default), you can stop
@@ -121,7 +122,8 @@ two would race for the netcat ports and the files on the phone.
 By default the charger draws 500 mA from the port, the USB 2 limit. ubiboot
 itself uses about 330 mA, so about +290 mA reach the battery. With
 `--input 800` it draws up to 800 mA and charges with up to 950 mA, which
-should roughly double that (not measured yet).
+should roughly double that, unless something before the charger caps the
+input anyway (not measured yet).
 
 800 mA is above the USB 2 spec, but most PC ports supply it, USB-A ones
 included; a USB-C port (1.5 or 3 A, with a USB-C to micro-USB cable) has

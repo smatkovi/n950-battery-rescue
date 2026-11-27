@@ -124,14 +124,14 @@ def show(reading, mah):
     if reading:
         mv, ma, tc, state = reading
         mah = round(mah, 1) + 0.0   # no "-0.0"
-        out('%5d mV  %+5d mA  %3d C  %-9s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
+        out('%5d mV  %+5d mA  %3d C  %-12s  %+6.1f mAh since start' % (mv, ma, tc, state, mah))
 
 
 def follow():
     """Print new log lines until the loop ends or the device disappears.
     Returns 'gone', 'ended' or 'target'."""
     last_up = None; mah = 0.0; prev = None
-    announced = False; gone_since = None; dpm_seen = False
+    announced = False; gone_since = None; dpm_seen = dpm_note = False
     while True:
         try:
             o = telnet('tail -n %d %s/log; p=$(cat %s/pid 2>/dev/null); [ -n "$p" ] && kill -0 $p 2>/dev/null '
@@ -165,11 +165,12 @@ def follow():
             prev = (up, ma)
             newest = (mv, ma, tc, state)
             if state.endswith('/dpm') and not dpm_seen:
-                dpm_seen = True
-                show(newest, mah); newest = None
-                out('the USB voltage sagged to 4.52 V, so the charger draws less than the limit '
-                    '(weak port or thin cable). It keeps charging; "/dpm" marks these readings.')
+                dpm_seen = dpm_note = True
         show(newest, mah)   # every reading counts towards mAh, only the newest is shown
+        if dpm_note:
+            dpm_note = False
+            out('the USB voltage sagged to 4.52 V, so the charger draws less than the limit '
+                '(weak port or thin cable). It keeps charging; "/dpm" marks these readings.')
         if newest:
             mv, ma = newest[0], newest[1]
             if not announced and mv >= args.boot_safe and ma > 0:
